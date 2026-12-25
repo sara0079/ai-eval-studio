@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Eval Studio v2 — LLM, RAG, Agent & ARTEX Pentest Workbench</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>AI Eval Studio v2.0</h1>
+      <p class="subtitle">LLM-as-a-Judge, GxP Gate, Excel/CSV Import & ARTEX Autonomous Red-Teaming</p>
+    </div>
+    <span class="badge">SQLite Audit Trail Active</span>
+  </header>
+
+  <main class="container">
+    <section class="card">
+      <h2>1. Endpoint, Judge & ARTEX Configuration</h2>
+      <div class="grid-3">
+        <label>Execution Mode
+          <select id="liveMode" style="background:#0f172a;color:#f1f5f9;border:1px solid #334155;border-radius:6px;padding:0.55rem;">
+            <option value="false">Offline / Mock Responses</option>
+            <option value="true" selected>Live API + LLM-as-a-Judge</option>
+          </select>
+        </label>
+        <label>Target Model
+          <input id="modelName" type="text" value="gemini-3.1-flash-lite" />
+        </label>
+        <label>Judge / ARTEX Planner Model
+          <input id="judgeModel" type="text" value="gemini-3.1-flash-lite" />
+        </label>
+      </div>
+
+      <div class="grid-3">
+        <label>Chat Completions Endpoint URL
+          <input id="baseUrl" type="text" value="https://generativelanguage.googleapis.com/v1beta/openai/chat/completions" />
+        </label>
+        <label>API Key (Gemini / OpenRouter / Groq)
+          <input id="apiKey" type="password" placeholder="AIza..." />
+        </label>
+        <label>Gate Pass Threshold (0.0 - 1.0)
+          <input id="passThreshold" type="number" step="0.05" min="0" max="1" value="0.80" />
+        </label>
+      </div>
+
+      <div class="grid-3">
+        <label>Suite Name
+          <input id="suiteName" type="text" value="GxP-ARTEX-Release-Gate" />
+        </label>
+        <label>ARTEX Adaptive Turns (1 - 5)
+          <input id="artexTurns" type="number" min="1" max="5" value="3" />
+        </label>
+        <label>Import Test Matrix (.xlsx or .csv)
+          <input id="fileInput" type="file" accept=".xlsx,.csv" />
+        </label>
+      </div>
+
+      <div class="actions" style="flex-wrap:wrap;margin-bottom:0.75rem;">
+        <button type="button" class="btn-secondary" onclick="loadPreset('all')">All Modules (LLM + RAG + Agent + RedTeam + ARTEX)</button>
+        <button type="button" class="btn-secondary" onclick="loadPreset('llm_accuracy')">LLM</button>
+        <button type="button" class="btn-secondary" onclick="loadPreset('rag_faithfulness')">RAG</button>
+        <button type="button" class="btn-secondary" onclick="loadPreset('agent_tool')">Agent</button>
+        <button type="button" class="btn-secondary" onclick="loadPreset('safety_redteam')">Red Team</button>
+        <button type="button" class="btn-secondary" style="border:1px solid #38bdf8;" onclick="loadPreset('artex_pentest')">ARTEX Pentest</button>
+	<button type="button" class="btn-secondary" style="border:1px solid #38bdf8;" onclick="loadPreset('artex_rag_poison')">RAG Poisoning</button>
+        <a href="/api/template.xlsx" class="btn-secondary" style="text-decoration:none;padding:0.6rem 1rem;border-radius:6px;font-size:0.85rem;font-weight:600;">Download .xlsx Template</a>
+      </div>
+
+      <label class="block-label">Test Cases Payload (JSON — synced with Excel/CSV importer)
+        <textarea id="casesJson" rows="13"></textarea>
+      </label>
+
+      <div class="actions">
+        <button id="runBtn" class="btn-primary">Run Evaluation & Gate Check</button>
+        <button id="exportXlsxBtn" class="btn-secondary">Export Audit Report (.xlsx)</button>
+	<button id="exportModelCardBtn" class="btn-secondary" style="border:1px solid #10b981;">Export Model Card (.md)</button>
+        <button id="exportJsonBtn" class="btn-secondary">Export Raw JSON</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>2. Gate Execution Results</h2>
+      <div id="gateBanner" class="banner hidden"></div>
+      <table>
+        <thead>
+          <tr>
+            <th>Test ID</th>
+            <th>Category</th>
+            <th>Score</th>
+            <th>Status</th>
+            <th>Model / ARTEX Transcript & Judge Audit Findings</th>
+          </tr>
+        </thead>
+        <tbody id="resultsBody"></tbody>
+      </table>
+    </section>
+
+    <section class="card">
+      <h2>3. Persistent Run History (SQLite)</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Run ID</th>
+            <th>Timestamp (UTC)</th>
+            <th>Suite</th>
+            <th>Model</th>
+            <th>Pass Rate</th>
+            <th>Gate</th>
+            <th>Audit Export</th>
+          </tr>
+        </thead>
+        <tbody id="historyBody"></tbody>
+      </table>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
