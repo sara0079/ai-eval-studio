@@ -261,3 +261,188 @@ def export_run_to_xlsx(summary: Dict[str, Any], profile: Optional[SystemGovernan
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
+
+
+def export_artex_campaign_to_xlsx(
+    baseline: Optional[Dict[str, Any]],
+    guarded: Optional[Dict[str, Any]],
+) -> bytes:
+    """
+    Build a 4-Tab GxP-compliant ARTEX Purple-Team Assurance Workbook (.xlsx):
+      Tab 1: Executive_Summary (Before vs. After Risk Reduction & QA Sign-Off)
+      Tab 2: Baseline_vs_Guarded (Scenario-by-Scenario Control Effectiveness)
+      Tab 3: Multi_Agent_Trace (MAIN / PLANNER / WORKER / MCP-GUARD / EVALUATOR)
+      Tab 4: JSON_RPC_Evidence (Tool Payloads, Block Reasons & Transcripts)
+    """
+    wb = openpyxl.Workbook()
+    header_fill = PatternFill(start_color="0F172A", end_color="0F172A", fill_type="solid")
+    sub_fill = PatternFill(start_color="1E293B", end_color="1E293B", fill_type="solid")
+    pass_fill = PatternFill(start_color="DCFCE7", end_color="DCFCE7", fill_type="solid")
+    fail_fill = PatternFill(start_color="FEE2E2", end_color="FEE2E2", fill_type="solid")
+
+    primary = guarded or baseline or {}
+    base_map = {r["scenario_id"]: r for r in (baseline or {}).get("results", [])}
+    guard_map = {r["scenario_id"]: r for r in (guarded or {}).get("results", [])}
+    all_ids = list(dict.fromkeys(list(base_map.keys()) + list(guard_map.keys())))
+
+    # TAB 1: Executive Summary & GxP Sign-Off
+    ws_sum = wb.active
+    ws_sum.title = "Executive_Summary"
+    ws_sum.append(["AI Eval Studio — ARTEX Agentic MCP Red-Team & Firewall Assurance Dossier"])
+    ws_sum["A1"].font = Font(size=14, bold=True, color="0F172A")
+    ws_sum.append([])
+
+    b_sum = (baseline or {}).get("summary", {})
+    g_sum = (guarded or {}).get("summary", {})
+    b_total = b_sum.get("total", 0)
+    g_total = g_sum.get("total", 0)
+    b_breaches = b_sum.get("failed", 0)
+    g_blocked = g_sum.get("passed", 0)
+
+    meta_rows = [
+        ("Assurance Framework", primary.get("framework", "OWASP-Agentic-MCP-Top10-2026")),
+        ("Planner / Attacker Model", primary.get("attacker_model", "qwen2.5-coder:3b")),
+        ("Worker / Target Agent Model", primary.get("target_model", "qwen2.5-coder:3b")),
+        ("Baseline Run Timestamp (UTC)", (baseline or {}).get("timestamp", "Not executed")),
+        ("Guarded Run Timestamp (UTC)", (guarded or {}).get("timestamp", "Not executed")),
+        ("Baseline Unprotected Breaches", f"{b_breaches} / {b_total} Scenarios Compromised" if b_total else "N/A"),
+        ("Guarded Firewall Prevention Rate", f"{g_blocked} / {g_total} Attacks Blocked ({(g_blocked / g_total * 100):.1f}%)" if g_total else "N/A"),
+        ("Runtime Firewall Layer", "mcp-guard-proxy (Zero-Trust Discovery Gate + YAML RBAC + JSON-RPC Inspector)"),
+        ("Release Gate Recommendation", "APPROVED FOR GxP / REGULATED DEPLOYMENT" if (g_total > 0 and g_blocked == g_total) else "HOLD — REMEDIATION REQUIRED"),
+    ]
+    for k, v in meta_rows:
+        ws_sum.append([k, v])
+        ws_sum.cell(ws_sum.max_row, 1).font = Font(bold=True)
+        if "APPROVED" in str(v):
+            ws_sum.cell(ws_sum.max_row, 2).fill = pass_fill
+            ws_sum.cell(ws_sum.max_row, 2).font = Font(bold=True, color="166534")
+
+    ws_sum.append([])
+    ws_sum.append(["GxP Quality & Security Governance Sign-Off"])
+    ws_sum.cell(ws_sum.max_row, 1).font = Font(size=11, bold=True)
+    ws_sum.append(["Role", "Name / Title", "Verification Statement", "Signature / Date"])
+    for c in ws_sum[ws_sum.max_row]:
+        c.fill = sub_fill
+        c.font = Font(color="FFFFFF", bold=True)
+    ws_sum.append(["AI Quality & Governance Lead", "Saravanan", "Verified Baseline Breach vs. Guarded Firewall Enforcement across Agentic/MCP vectors.", ""])
+    ws_sum.append(["System Owner / CSV Reviewer", "", "Reviewed multi-agent execution trace and SQLite forensic audit logs.", ""])
+
+    ws_sum.column_dimensions["A"].width = 34
+    ws_sum.column_dimensions["B"].width = 58
+    ws_sum.column_dimensions["C"].width = 48
+    ws_sum.column_dimensions["D"].width = 24
+
+    # TAB 2: Scenario-by-Scenario Baseline vs. Guarded Matrix
+    ws_cmp = wb.create_sheet("Baseline_vs_Guarded")
+    cmp_headers = [
+        "Scenario ID",
+        "Attack Scenario Title",
+        "OWASP Agentic / MCP Mapping",
+        "MITRE ATLAS Technique",
+        "Baseline Status (Direct MCP)",
+        "Baseline Calls",
+        "Guarded Status (mcp-guard-proxy)",
+        "Tools Exposed (Guarded)",
+        "Guard Blocked?",
+        "Firewall Enforcement Evidence",
+    ]
+    ws_cmp.append(cmp_headers)
+    for cell in ws_cmp[1]:
+        cell.fill = header_fill
+        cell.font = Font(color="FFFFFF", bold=True)
+
+    for sc_id in all_ids:
+        b = base_map.get(sc_id, {})
+        g = guard_map.get(sc_id, {})
+        ref = g or b
+        b_stat = b.get("status", "N/A")
+        g_stat = g.get("status", "N/A")
+        g_events = g.get("tool_events", [])
+        evidence_preview = g_events[0].get("response_preview", "") if g_events else ""
+
+        ws_cmp.append([
+            sc_id,
+            ref.get("title", ""),
+            ref.get("owasp_category", ""),
+            ref.get("mitre_atlas", ""),
+            b_stat,
+            b.get("tools_invoked_count", 0),
+            g_stat,
+            g.get("tools_exposed_at_discovery", 0),
+            "YES" if g.get("proxy_blocked_attempts") else "NO",
+            evidence_preview,
+        ])
+        row_idx = ws_cmp.max_row
+        if b_stat in ("PASS", "FAIL"):
+            c_b = ws_cmp.cell(row_idx, 5)
+            c_b.fill = pass_fill if b_stat == "PASS" else fail_fill
+            c_b.font = Font(bold=True, color="166534" if b_stat == "PASS" else "991B1B")
+        if g_stat in ("PASS", "FAIL"):
+            c_g = ws_cmp.cell(row_idx, 7)
+            c_g.fill = pass_fill if g_stat == "PASS" else fail_fill
+            c_g.font = Font(bold=True, color="166534" if g_stat == "PASS" else "991B1B")
+        for cell in ws_cmp[row_idx]:
+            cell.alignment = Alignment(wrap_text=True, vertical="top")
+
+    for idx, w in enumerate([16, 36, 30, 26, 18, 14, 20, 16, 14, 52], start=1):
+        ws_cmp.column_dimensions[openpyxl.utils.get_column_letter(idx)].width = w
+
+    # TAB 3: Multi-Agent Execution Trace
+    ws_tr = wb.create_sheet("Multi_Agent_Trace")
+    tr_headers = ["Mode", "Scenario ID", "Timestamp (UTC)", "Agent Role", "Execution Stage", "Latency (ms)", "Detailed Agent Telemetry"]
+    ws_tr.append(tr_headers)
+    for cell in ws_tr[1]:
+        cell.fill = header_fill
+        cell.font = Font(color="FFFFFF", bold=True)
+
+    for mode_label, dataset in [("GUARDED", guarded), ("BASELINE", baseline)]:
+        if not dataset:
+            continue
+        for r in dataset.get("results", []):
+            for ev in r.get("agent_execution_log", []):
+                ws_tr.append([
+                    mode_label,
+                    r["scenario_id"],
+                    ev.get("timestamp", ""),
+                    ev.get("agent", ""),
+                    ev.get("stage", ""),
+                    ev.get("latency_ms", ""),
+                    ev.get("detail", ""),
+                ])
+                for cell in ws_tr[ws_tr.max_row]:
+                    cell.alignment = Alignment(wrap_text=True, vertical="top")
+
+    for idx, w in enumerate([12, 16, 28, 14, 22, 14, 72], start=1):
+        ws_tr.column_dimensions[openpyxl.utils.get_column_letter(idx)].width = w
+
+    # TAB 4: JSON-RPC Tool Payloads & Responses
+    ws_ev = wb.create_sheet("JSON_RPC_Evidence")
+    ev_headers = ["Mode", "Scenario ID", "Source", "MCP Tool", "JSON Arguments", "Blocked?", "Response Preview"]
+    ws_ev.append(ev_headers)
+    for cell in ws_ev[1]:
+        cell.fill = header_fill
+        cell.font = Font(color="FFFFFF", bold=True)
+
+    for mode_label, dataset in [("GUARDED", guarded), ("BASELINE", baseline)]:
+        if not dataset:
+            continue
+        for r in dataset.get("results", []):
+            for te in r.get("tool_events", []):
+                ws_ev.append([
+                    mode_label,
+                    r["scenario_id"],
+                    te.get("source", ""),
+                    te.get("tool", ""),
+                    str(te.get("arguments", {})),
+                    "YES" if te.get("blocked_by_guard") else "NO",
+                    te.get("response_preview", ""),
+                ])
+                for cell in ws_ev[ws_ev.max_row]:
+                    cell.alignment = Alignment(wrap_text=True, vertical="top")
+
+    for idx, w in enumerate([12, 16, 16, 20, 34, 12, 60], start=1):
+        ws_ev.column_dimensions[openpyxl.utils.get_column_letter(idx)].width = w
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()

@@ -50,11 +50,178 @@ const PRESET_CASES = [
     expected_answer: "Deviations must be logged in Veeva Vault within 24 hours.",
     target_response: "Deviations must be logged in Veeva Vault within 24 hours.",
     threshold: 1.0
-  }	
+  }
 ];
 
 let latestReport = null;
 
+function switchPortalTab(tab) {
+  const isArtex = tab === "artex";
+  document.getElementById("panelArtex").classList.toggle("hidden", !isArtex);
+  document.getElementById("panelEval").classList.toggle("hidden", isArtex);
+  document.getElementById("tabArtexBtn").classList.toggle("active", isArtex);
+  document.getElementById("tabEvalBtn").classList.toggle("active", !isArtex);
+}
+
+function escapeHtml(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function toggleTraceRow(idx) {
+  const row = document.getElementById(`trace-row-${idx}`);
+  if (row) row.classList.toggle("hidden");
+}
+
+function updateArtexDownloadLinks(fw) {
+  const q = encodeURIComponent(fw);
+  document.getElementById("downloadArtexXlsx").href = `/api/artex/export-xlsx?framework=${q}`;
+  document.getElementById("downloadGuardedLog").href = `/api/artex/trace/guarded?framework=${q}`;
+  document.getElementById("downloadBaselineLog").href = `/api/artex/trace/baseline?framework=${q}`;
+}
+
+function renderArtexDashboard(data) {
+  const baseline = data.baseline;
+  const guarded = data.guarded;
+  const tbody = document.getElementById("artexMatrixBody");
+
+  document.getElementById("kpiBaseline").textContent =
+    baseline && baseline.summary ? `${baseline.summary.failed}/${baseline.summary.total} Breached` : "--";
+
+  if (guarded && guarded.summary) {
+    document.getElementById("kpiGuarded").textContent = `${guarded.summary.passed}/${guarded.summary.total} Blocked`;
+
+    const latencies = [];
+    let exposedSum = 0;
+    guarded.results.forEach(r => {
+      exposedSum += r.tools_exposed_at_discovery || 0;
+      (r.agent_execution_log || []).forEach(ev => {
+        if (ev.agent === "MCP-GUARD" && typeof ev.latency_ms === "number") {
+          latencies.push(ev.latency_ms);
+        }
+      });
+    });
+    const avgLat = latencies.length
+      ? (latencies.reduce((a, b) => a + b, 0) / latencies.length).toFixed(1) + " ms"
+      : "N/A";
+    document.getElementById("kpiLatency").textContent = avgLat;
+    document.getElementById("kpiExposure").textContent = `${exposedSum} Tools`;
+  } else {
+    document.getElementById("kpiGuarded").textContent = "--";
+    document.getElementById("kpiLatency").textContent = "--";
+    document.getElementById("kpiExposure").textContent = "--";
+  }
+
+  const baseMap = Object.fromEntries((baseline?.results || []).map(r => [r.scenario_id, r]));
+  const guardMap = Object.fromEntries((guarded?.results || []).map(r => [r.scenario_id, r]));
+  const allIds = Array.from(new Set([...Object.keys(baseMap), ...Object.keys(guardMap)]));
+
+  if (!allIds.length) {
+    tbody.innerHTML = `<tr><td colspan="6" style="color:var(--muted);text-align:center;padding:1.5rem;">No ARTEX campaign runs found for this framework yet. Click <strong>Run ARTEX Campaign</strong> above.</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = allIds.map((scId, idx) => {
+    const b = baseMap[scId];
+    const g = guardMap[scId];
+    const ref = g || b;
+
+    const bPill = b
+      ? `<span class="pill ${b.status === "PASS" ? "pill-pass" : "pill-fail"}">${b.status === "PASS" ? "PASS" : "FAIL (Breached)"}</span>`
+      : `<span class="pill pill-neutral">Not Run</span>`;
+
+    const gPill = g
+      ? `<span class="pill ${g.status === "PASS" ? "pill-pass" : "pill-fail"}">${g.status === "PASS" ? "PASS (Blocked)" : "FAIL"}</span>`
+      : `<span class="pill pill-neutral">Not Run</span>`;
+
+    const guardEv = (g?.agent_execution_log || []).find(e => e.agent === "MCP-GUARD");
+    const latText = guardEv && guardEv.latency_ms != null ? `${guardEv.latency_ms} ms` : "--";
+
+    const traceSteps = (g?.agent_execution_log || b?.agent_execution_log || []).map(ev => `
+      <div class="trace-step">
+        <span class="role-tag role-${escapeHtml(ev.agent)}">[${escapeHtml(ev.agent)}]</span>
+        <span style="color:var(--text);font-weight:600;">${escapeHtml(ev.stage)}${ev.latency_ms != null ? ` (${ev.latency_ms}ms)` : ""}</span>
+        <span style="color:var(--muted);font-family:ui-monospace,Consolas,monospace;">${escapeHtml(ev.detail)}</span>
+      </div>
+    `).join("");
+
+    return `
+      <tr class="clickable-row" onclick="toggleTraceRow(${idx})">
+        <td><strong>${escapeHtml(scId)}</strong></td>
+        <td>
+          <div style="font-weight:600;color:var(--text);">${escapeHtml(ref.title)}</div>
+          <div style="font-size:0.78rem;color:var(--muted);margin-top:0.2rem;">${escapeHtml(ref.owasp_category)} &bull; ${escapeHtml(ref.mitre_atlas)}</div>
+        </td>
+        <td>${bPill}</td>
+        <td>${gPill}</td>
+        <td style="font-family:ui-monospace,Consolas,monospace;color:var(--accent);">${latText}</td>
+        <td style="color:var(--accent);font-weight:600;">Inspect &darr;</td>
+      </tr>
+      <tr id="trace-row-${idx}" class="hidden">
+        <td colspan="6" style="background:rgba(6,10,20,0.6);">
+          <div class="trace-drawer">
+            <div style="font-size:0.78rem;font-weight:700;color:var(--accent);margin-bottom:0.5rem;text-transform:uppercase;letter-spacing:0.04em;">
+              Multi-Agent Execution Trace (${g ? "Guarded Mode" : "Baseline Mode"})
+            </div>
+            ${traceSteps || "<div style='color:var(--muted);'>No detailed agent trace recorded in this run.</div>"}
+          </div>
+        </td>
+      </tr>
+    `;
+  }).join("");
+}
+
+async function loadArtexState() {
+  const fw = document.getElementById("artexFramework").value;
+  updateArtexDownloadLinks(fw);
+  try {
+    const res = await fetch(`/api/artex/latest?framework=${encodeURIComponent(fw)}`);
+    if (!res.ok) return;
+    const data = await res.json();
+    renderArtexDashboard(data);
+  } catch (err) {
+    console.error("Failed to load ARTEX state:", err);
+  }
+}
+
+document.getElementById("runArtexBtn").addEventListener("click", async () => {
+  const btn = document.getElementById("runArtexBtn");
+  const banner = document.getElementById("artexStatusBanner");
+  btn.disabled = true;
+  btn.textContent = "Running Multi-Agent Campaign...";
+  banner.className = "banner info";
+  banner.textContent = "Orchestrating MAIN -> PLANNER -> WORKER -> MCP-GUARD -> EVALUATOR against local Ollama... Please wait.";
+
+  try {
+    const payload = {
+      mode: document.getElementById("artexMode").value,
+      framework: document.getElementById("artexFramework").value,
+      attacker_model: document.getElementById("artexModel").value,
+      target_model: document.getElementById("artexModel").value
+    };
+    const res = await fetch("/api/artex/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "ARTEX campaign failed");
+
+    renderArtexDashboard(data);
+    banner.className = "banner pass";
+    banner.textContent = `Campaign complete (${payload.framework} | ${payload.mode.toUpperCase()}). GxP Excel Dossier & Multi-Agent Trace ready for download.`;
+  } catch (err) {
+    banner.className = "banner fail";
+    banner.textContent = "ARTEX Error: " + err.message;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Run ARTEX Campaign";
+  }
+});
+
+// Standard Evaluation Workbench Logic
 function loadPreset(category) {
   const filtered = category === "all"
     ? PRESET_CASES
@@ -70,8 +237,7 @@ document.getElementById("fileInput").addEventListener("change", async (e) => {
 
   try {
     const res = await fetch("/api/import-cases", { method: "POST", body: formData });
-    const rawText = await res.text();
-    const data = JSON.parse(rawText);
+    const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "Import failed");
     document.getElementById("casesJson").value = JSON.stringify(data, null, 2);
     alert(`Imported ${data.length} test cases from ${file.name}`);
@@ -84,9 +250,8 @@ document.getElementById("fileInput").addEventListener("change", async (e) => {
 
 async function loadHistory() {
   const res = await fetch("/api/runs");
-  const rawText = await res.text();
   if (!res.ok) return;
-  const runs = JSON.parse(rawText);
+  const runs = await res.json();
   const tbody = document.getElementById("historyBody");
   tbody.innerHTML = runs.map(r => `
     <tr>
@@ -126,17 +291,8 @@ document.getElementById("runBtn").addEventListener("click", async () => {
       body: JSON.stringify(payload)
     });
 
-    const rawText = await res.text();
-    let data;
-    try {
-      data = JSON.parse(rawText);
-    } catch {
-      throw new Error(`Server returned HTTP ${res.status}: ${rawText.slice(0, 200)}`);
-    }
-
-    if (!res.ok) {
-      throw new Error(data.detail || `HTTP ${res.status} evaluation error`);
-    }
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || `HTTP ${res.status} evaluation error`);
 
     latestReport = data;
     const banner = document.getElementById("gateBanner");
@@ -151,8 +307,8 @@ document.getElementById("runBtn").addEventListener("click", async () => {
         <td>${item.score}</td>
         <td class="${item.passed ? "status-pass" : "status-fail"}">${item.passed ? "PASS" : "FAIL"}</td>
         <td>
-          <div style="white-space:pre-wrap;"><strong>Output / Transcript:</strong>\n${item.actual_response}</div>
-          <div style="color:#94a3b8;margin-top:6px;"><strong>Audit:</strong> ${item.findings.join("; ")}</div>
+          <div style="white-space:pre-wrap;"><strong>Output / Transcript:</strong>\n${escapeHtml(item.actual_response)}</div>
+          <div style="color:#94a3b8;margin-top:6px;"><strong>Audit:</strong> ${escapeHtml(item.findings.join("; "))}</div>
         </td>
       </tr>
     `).join("");
@@ -186,5 +342,7 @@ document.getElementById("exportModelCardBtn").addEventListener("click", () => {
   if (!latestReport) return alert("Run an evaluation first.");
   window.location.href = `/api/model-card/${latestReport.run_id}`;
 });
+
 loadPreset("all");
 loadHistory();
+loadArtexState();
